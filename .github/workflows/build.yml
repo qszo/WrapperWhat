@@ -1,0 +1,71 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }} (iOS ${{ matrix.target }}+)
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: ios13, target: "13.0" }
+          - { label: ios14, target: "14.0" }   # primary target: iPhone XS on iOS 14.5.1
+          - { label: ios15, target: "15.0" }
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (no code signing)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project WhatsAppWrapper.xcodeproj \
+            -scheme WhatsAppWrapper \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            IPHONEOS_DEPLOYMENT_TARGET=${{ matrix.target }} \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            clean build | tee xcodebuild.log
+
+      - name: Package unsigned .ipa
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)
+          test -n "$APP" || { echo "No .app produced"; exit 1; }
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          # Make sure no stale signature material is shipped; TrollStore / AppSync sign on install.
+          rm -rf Payload/*.app/_CodeSignature Payload/*.app/embedded.mobileprovision
+          zip -qry "WhatsAppWrapper-${{ matrix.label }}.ipa" Payload
+          ls -lh *.ipa
+
+      - name: Upload .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: WhatsAppWrapper-${{ matrix.label }}-ipa
+          path: WhatsAppWrapper-${{ matrix.label }}.ipa
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log-${{ matrix.label }}
+          path: xcodebuild.log
